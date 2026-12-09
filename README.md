@@ -20,12 +20,6 @@ codex plugin marketplace add "$PWD"
 codex plugin add yoroshu@yoroshu-local
 ```
 
-## 開発版から初回公開版への切り替え
-
-旧開発版の Yoroshu `0.1.0` または `0.1.1` を使っている場合は、Yoroshu を使うセッションを終えてから [解除](#解除) の2コマンドを実行し、[導入](#導入) の手順で公開タグから再導入してください。旧 `0.1.0` と初回公開版は版番号が同じで内容が異なるため、番号に加えて、導入先の内容を公開タグの `plugins/yoroshu` と `diff -r` で照合します。[更新と確認](#更新と確認) に沿って、新しいセッションで両 Skill の検出と、Yoroshu を選んだときの最終報告も確認してください。
-
-Codex 標準の解除と再追加で切り替わります。プロジェクト内の知見、Codex の履歴・他の設定、他のプラグインはそのまま使えます。Makaseta を使っている場合は [Makaseta からの移行](#makaseta-からの移行) を参照してください。
-
 ## 更新と確認
 
 GitHub の `main` を登録している場合は、marketplace を更新してから、`installed` にある `yoroshu@yoroshu-local` の `version` が目的のバージョンに変わったことを確認します。
@@ -71,21 +65,6 @@ Markdown を開くと、確認済みの事実や明示された希望が `Confir
 
 別セッションで再利用するには、次の作業ツリーから同じファイルを読める必要があります。別クローンや新規の Cloud Codex 環境では、対象コミットにファイルが含まれるか、利用者が許可した方法でファイルを引き継いだ場合に参照できます。作業環境が破棄されると、そこだけにある変更は失われます。
 
-## Makaseta からの移行
-
-Makaseta と Yoroshu は配布識別子が異なります。旧版を使うセッションと知見の編集を終えてから、旧プラグインと marketplace を解除し、[導入](#導入) の手順で `yoroshu@yoroshu-local` を追加します。
-
-```bash
-codex plugin remove makaseta@makaseta-local
-codex plugin marketplace remove makaseta-local
-```
-
-知見はプロジェクトごとに手動で引き継ぎます。
-
-1. 旧ファイル `.agents/makaseta/knowledge.md` を手元に保持し、移行先 `.agents/yoroshu/knowledge.md` と親ディレクトリを確認します。シンボリックリンクがある場合は作業を止め、通常のパスであることを確認してから再開します。
-2. 移行先がなければ `.agents/yoroshu/` を作り、旧ファイルを新しいファイル名にコピーします。コピーの先頭行だけを `# Makaseta knowledge` から `# Yoroshu knowledge` に変更し、各項目の内容と末尾改行を保ちます。移行先がすでにあればファイルを保持し、重複や矛盾を照合したうえで必要な項目だけを手動で追記します。
-3. Git exclude を使っている場合は `/.agents/yoroshu/knowledge.md` を追加します。新しい Codex セッションで Yoroshu と Yoroshu Reflect を確認し、既存の知見を読み取れることを確かめます。旧ファイルは移行確認が済むまで保持してください。
-
 ## 解除
 
 ```bash
@@ -109,8 +88,7 @@ codex plugin marketplace remove yoroshu-local
 
 | 実測した環境 | 確認した範囲 |
 | --- | --- |
-| Ubuntu 24.04.4 LTS の WSL2、Codex CLI `0.174.0`、Node.js `24.22.1`、Git `2.43.0` | Yoroshu 初回公開版 `0.1.0` と開発版 `0.1.0`・`0.1.1` の隔離したローカル導入、キャッシュ照合、両 Skill の検出、解除を確認しました。 |
-| Ubuntu 24.04 の WSL2、Codex CLI `0.171.0` と `0.174.0` | 旧 Makaseta のローカル導入・解除と実モデル試験（`0.171.0`）、隔離 Git marketplace での `0.0.1` から `0.0.2` への更新とキャッシュ照合（`0.174.0`）を確認しました。 |
+| Ubuntu 24.04.4 LTS の WSL2、Codex CLI `0.174.0`、Node.js `24.22.1`、Git `2.43.0` | Yoroshu `0.1.0` の隔離したローカル導入、キャッシュ照合、両 Skill の検出、解除を確認しました。 |
 
 表は確認した組み合わせと操作の範囲です。最低対応バージョン、macOS、Windows ネイティブ、WSL2 以外の Linux、Cloud 全般は未確認です。GitHub からの取得と、新規セッションで候補の Skill を実際に使った版の確認はそれぞれ行ってください。
 
