@@ -1,0 +1,5 @@
+interface:
+  display_name: "Yoroshu Reflect"
+  short_description: "Reflect on work and retain reusable project knowledge"
+policy:
+  allow_implicit_invocation: false

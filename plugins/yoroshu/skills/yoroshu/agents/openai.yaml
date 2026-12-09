@@ -1,0 +1,5 @@
+interface:
+  display_name: "Yoroshu"
+  short_description: "Implement, verify, and repair a development task"
+policy:
+  allow_implicit_invocation: false
