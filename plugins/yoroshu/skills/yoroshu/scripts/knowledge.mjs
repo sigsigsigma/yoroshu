@@ -1,12 +1,18 @@
 import { createHash } from "node:crypto";
 import {
-  closeSync, constants, fstatSync, linkSync, lstatSync, mkdirSync,
+  closeSync, constants, fstatSync, ftruncateSync, linkSync, lstatSync, mkdirSync,
   openSync, readFileSync, realpathSync, rmdirSync, unlinkSync, writeFileSync, writeSync,
 } from "node:fs";
 import { isAbsolute, join } from "node:path";
 
 const header = "# Yoroshu knowledge\n";
 const entry = /^- \*\*(Confirmed|Tentative)\*\* \[([a-z0-9][a-z0-9-]{0,79})\] ([^\n]+) \| ([^\n]+) \| ([^\n]+)$/u;
+const topicPattern = /^[a-z0-9][a-z0-9-]{0,79}$/;
+const revisionPattern = /^(missing|[a-f0-9]{64})$/;
+const currentDirs = [".yoroshu"];
+const legacyDirs = [".agents", "yoroshu"];
+const currentPath = ".yoroshu/knowledge.md";
+const legacyPath = ".agents/yoroshu/knowledge.md";
 const decoder = new TextDecoder("utf-8", { fatal: true });
 
 function lstat(path) {
@@ -17,17 +23,18 @@ function lstat(path) {
   }
 }
 
-function location(root, create = false) {
+function location(root, dirs, create = false) {
   if (!isAbsolute(root) || !lstatSync(root).isDirectory()) {
     throw new Error("invalid project root");
   }
-  let dir = realpathSync(root);
-  for (const name of [".agents", "yoroshu"]) {
+  const base = realpathSync(root);
+  let dir = base;
+  for (const name of dirs) {
     dir = join(dir, name);
     let stat = lstat(dir);
     if (!stat && create) {
       try {
-        mkdirSync(dir);
+        mkdirSync(dir, { mode: 0o700 });
       } catch (error) {
         if (error.code !== "EEXIST") throw error;
       }
@@ -38,7 +45,7 @@ function location(root, create = false) {
       throw new Error("unsafe knowledge directory");
     }
   }
-  return join(realpathSync(root), ".agents", "yoroshu");
+  return join(base, ...dirs);
 }
 
 function snapshot(path, fd) {
@@ -62,7 +69,7 @@ function snapshot(path, fd) {
   }
   const entries = lines.slice(header.length).split("\n").filter(Boolean).map((line) => line.match(entry));
   if (entries.some((match) => !match)) throw new Error("invalid knowledge entry");
-  return { revision: createHash("sha256").update(data).digest("hex"), entries };
+  return { revision: createHash("sha256").update(data).digest("hex"), entries, size: data.length };
 }
 
 const sensitive = [
@@ -77,7 +84,7 @@ function candidate(value) {
   const { status, topic, note, basis, applies } = value;
   const fields = [note, basis, applies];
   if (!["Confirmed", "Tentative"].includes(status) ||
-      typeof topic !== "string" || !/^[a-z0-9][a-z0-9-]{0,79}$/.test(topic) ||
+      typeof topic !== "string" || !topicPattern.test(topic) ||
       fields.some((field) => typeof field !== "string" || field.trim() !== field ||
         !field || field.length > 400 || /[|<>\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(field))) {
     throw new Error("invalid candidate");
@@ -92,25 +99,29 @@ function normalize(text) {
   return text.normalize("NFKC").toLowerCase().replace(/\s+/gu, " ").trim();
 }
 
-function append(root, expected, value) {
-  const line = candidate(value);
-  const dir = location(root, true);
+function overlap(entries, topic, note) {
+  const normalized = normalize(note);
+  if (entries.some((match) => normalize(match[3]) === normalized)) return "duplicate";
+  if (entries.some((match) => match[2] === topic)) return "conflict";
+}
+
+function update(root, expected, select) {
+  const dir = location(root, currentDirs, true);
   const path = join(dir, "knowledge.md");
   const lock = join(dir, ".knowledge.lock");
   mkdirSync(lock, { mode: 0o700 });
   try {
-    location(root);
+    location(root, currentDirs);
     const before = snapshot(path);
     if (expected !== before.revision) throw new Error("knowledge changed since review");
-    if (before.entries.some((match) => match[2] === value.topic ||
-      normalize(match[3]) === normalize(value.note))) {
-      return "duplicate";
-    }
+    const { lines, outcome } = select(before.entries);
+    if (!lines.length) return outcome;
+    const content = lines.join("");
     if (before.revision === "missing") {
       const temporary = join(lock, "new.md");
       try {
-        writeFileSync(temporary, `${header}\n${line}`, { flag: "wx", mode: 0o600 });
-        location(root);
+        writeFileSync(temporary, `${header}\n${content}`, { flag: "wx", mode: 0o600 });
+        location(root, currentDirs);
         linkSync(temporary, path);
       } finally {
         if (lstat(temporary)) unlinkSync(temporary);
@@ -118,41 +129,117 @@ function append(root, expected, value) {
     } else {
       const fd = openSync(path, constants.O_RDWR | constants.O_APPEND | constants.O_NOFOLLOW | constants.O_NONBLOCK);
       try {
-        location(root);
+        location(root, currentDirs);
         if (snapshot(path, fd).revision !== expected) throw new Error("knowledge changed since review");
-        const bytes = Buffer.from(line);
-        if (writeSync(fd, bytes) !== bytes.length) throw new Error("incomplete knowledge append");
+        const bytes = Buffer.from(content);
+        if (writeSync(fd, bytes) !== bytes.length) {
+          ftruncateSync(fd, before.size);
+          throw new Error("incomplete knowledge append");
+        }
       } finally {
         closeSync(fd);
       }
     }
-    return "saved";
+    return outcome;
   } finally {
     rmdirSync(lock);
   }
 }
 
-try {
-  const [action, root, revision, ...extra] = process.argv.slice(2);
-  if (extra.length || (action === "status" ? revision !== undefined :
-    action !== "append" || !/^(missing|[a-f0-9]{64})$/.test(revision ?? ""))) {
-    throw new Error("usage: knowledge.mjs status PROJECT_ROOT or append PROJECT_ROOT REVISION (JSON on stdin)");
+function append(root, expected, value) {
+  if (!value || typeof value !== "object") throw new Error("invalid candidate");
+  const line = candidate(value);
+  return update(root, expected, (entries) => overlap(entries, value.topic, value.note)
+    ? { lines: [], outcome: { state: "duplicate" } }
+    : { lines: [line], outcome: { state: "saved" } });
+}
+
+function readLegacy(root) {
+  try {
+    return snapshot(join(location(root, legacyDirs), "knowledge.md"));
+  } catch (error) {
+    // Store only an error code or helper message, never the OS path.
+    throw Object.assign(new Error(error.code ?? error.message), { knowledgePath: legacyPath });
   }
-  if (action === "status") {
-    console.log(JSON.stringify({ revision: snapshot(join(location(root), "knowledge.md")).revision }));
-  } else {
-    let value;
-    try {
-      value = JSON.parse(readFileSync(0, "utf8"));
-    } catch {
-      throw new Error("invalid candidate JSON");
+}
+
+function status(root) {
+  const { revision } = snapshot(join(location(root, currentDirs), "knowledge.md"));
+  let legacy;
+  try {
+    legacy = { revision: readLegacy(root).revision };
+  } catch (error) {
+    legacy = skipped(error);
+  }
+  return { revision, legacy };
+}
+
+function migrate(root, expected, expectedLegacy, topics) {
+  if (!Array.isArray(topics) || !topics.length ||
+      topics.some((topic) => typeof topic !== "string" || !topicPattern.test(topic))) {
+    throw new Error("expected an array of reviewed legacy topics");
+  }
+  const legacy = readLegacy(root);
+  if (legacy.revision !== expectedLegacy) {
+    throw Object.assign(new Error("legacy knowledge changed since review"), { knowledgePath: legacyPath });
+  }
+  const selected = new Set(topics);
+  const entries = legacy.entries.filter((match) => selected.has(match[2]));
+  if (new Set(entries.map((match) => match[2])).size !== selected.size) {
+    throw Object.assign(new Error("reviewed legacy topic not found"), { knowledgePath: legacyPath });
+  }
+  return update(root, expected, (existing) => {
+    const lines = [];
+    const outcome = { state: "unchanged", imported: 0, duplicates: 0, conflicts: 0, rejected: 0 };
+    for (const match of entries) {
+      const [, status, topic, note, basis, applies] = match;
+      let line;
+      try {
+        line = candidate({ status, topic, note, basis, applies });
+      } catch {
+        outcome.rejected++;
+        continue;
+      }
+      const relation = overlap(existing, topic, note);
+      if (relation === "duplicate") outcome.duplicates++;
+      else if (relation === "conflict") outcome.conflicts++;
+      else {
+        lines.push(line);
+        existing.push(match);
+        outcome.imported++;
+      }
     }
-    if (!value || typeof value !== "object") throw new Error("invalid candidate");
-    console.log(JSON.stringify({ state: append(root, revision, value) }));
+    if (lines.length) outcome.state = "migrated";
+    return { lines, outcome };
+  });
+}
+
+function input() {
+  try {
+    return JSON.parse(readFileSync(0, "utf8"));
+  } catch {
+    throw new Error("invalid candidate JSON");
+  }
+}
+
+function skipped(error) {
+  return { state: "skipped", path: error.knowledgePath ?? currentPath, reason: error.code ?? error.message };
+}
+
+try {
+  const [action, root, revision, legacyRevision, ...extra] = process.argv.slice(2);
+  if (action === "status" && root && revision === undefined) {
+    console.log(JSON.stringify(status(root)));
+  } else if (action === "append" && root && revisionPattern.test(revision ?? "") && legacyRevision === undefined) {
+    console.log(JSON.stringify(append(root, revision, input())));
+  } else if (action === "migrate" && root && revisionPattern.test(revision ?? "") &&
+      /^[a-f0-9]{64}$/.test(legacyRevision ?? "") && !extra.length) {
+    console.log(JSON.stringify(migrate(root, revision, legacyRevision, input())));
+  } else {
+    throw new Error("usage: knowledge.mjs status ROOT | append ROOT REVISION | migrate ROOT REVISION LEGACY_REVISION");
   }
 } catch (error) {
   // OS errors can contain user paths. Invalid input must never be echoed.
-  const reason = error.code ?? error.message;
-  console.error(JSON.stringify({ state: "skipped", reason }));
+  console.error(JSON.stringify(skipped(error)));
   process.exitCode = 1;
 }
