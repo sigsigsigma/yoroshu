@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import {
-  closeSync, existsSync, linkSync, mkdirSync, mkdtempSync, openSync, readFileSync, realpathSync,
+  chmodSync, closeSync, existsSync, linkSync, mkdirSync, mkdtempSync, openSync, readFileSync, realpathSync,
   rmSync, symlinkSync, writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -25,10 +25,12 @@ function fixture(t) {
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const root = join(dir, "project");
   const agents = join(root, ".agents");
-  const folder = join(agents, "yoroshu");
+  const legacyFolder = join(agents, "yoroshu");
+  const legacyFile = join(legacyFolder, "knowledge.md");
+  const folder = join(root, ".yoroshu");
   const file = join(folder, "knowledge.md");
   mkdirSync(root);
-  function run(action, revision, value) {
+  function run(args, value) {
     const input = join(dir, "input.json");
     const output = join(dir, "outcome.json");
     writeFileSync(input, JSON.stringify(value ?? null));
@@ -36,7 +38,8 @@ function fixture(t) {
     const stdout = openSync(output, "w");
     let result;
     try {
-      result = spawnSync(process.execPath, [helper, action, root, ...(revision ? [revision] : [])],
+      const [action, ...revisions] = args;
+      result = spawnSync(process.execPath, [helper, action, root, ...revisions],
         { stdio: [stdin, stdout, stdout] });
     } finally {
       closeSync(stdin);
@@ -45,22 +48,26 @@ function fixture(t) {
     assert.ifError(result.error);
     return { code: result.status, outcome: JSON.parse(readFileSync(output, "utf8")) };
   }
-  const status = () => run("status");
+  const status = () => run(["status"]);
   return {
-    dir, root, agents, folder, file, status,
-    append: (value, revision = status().outcome.revision) => run("append", revision, value),
+    dir, root, agents, legacyFolder, legacyFile, folder, file, status,
+    append: (value, revision = status().outcome.revision) => run(["append", revision], value),
+    migrate: (topics, before = status().outcome) =>
+      run(["migrate", before.revision, before.legacy.revision], topics),
   };
 }
 
 test("未作成の参照では書き込まず、初回保存で確度と根拠を記録する", (t) => {
   const f = fixture(t);
-  assert.deepEqual(f.status(), { code: 0, outcome: { revision: "missing" } });
+  assert.deepEqual(f.status(), { code: 0, outcome: { revision: "missing", legacy: { revision: "missing" } } });
   assert.equal(existsSync(f.agents), false);
+  assert.equal(existsSync(f.folder), false);
   assert.equal(f.append(confirmed).outcome.state, "saved");
   assert.equal(f.append(tentative).outcome.state, "saved");
   const text = readFileSync(f.file, "utf8");
   assert.match(text, /\*\*Confirmed\*\* \[test-command\] Run node --test\. \| The command passed\. \| Node 24\./);
   assert.match(text, /\*\*Tentative\*\* \[build-cache\]/);
+  assert.equal(existsSync(f.agents), false);
 });
 
 test("旧ファイルを保持し、見出しだけ変更したコピーを読み取る", (t) => {
@@ -70,7 +77,7 @@ test("旧ファイルを保持し、見出しだけ変更したコピーを読�
   const original = "# Makaseta knowledge" + entries;
   mkdirSync(join(f.agents, "makaseta"), { recursive: true });
   writeFileSync(legacy, original);
-  assert.deepEqual(f.status(), { code: 0, outcome: { revision: "missing" } });
+  assert.equal(f.status().outcome.revision, "missing");
   assert.equal(existsSync(f.file), false);
 
   mkdirSync(f.folder);
@@ -80,6 +87,111 @@ test("旧ファイルを保持し、見出しだけ変更したコピーを読�
   assert.equal(f.append(confirmed).outcome.state, "duplicate");
   assert.equal(readFileSync(f.file, "utf8"), migrated);
   assert.equal(readFileSync(legacy, "utf8"), original);
+});
+
+test("読み取り専用の旧知見を移行し、元のバイト列を保持して重複を防ぐ", (t) => {
+  const f = fixture(t);
+  mkdirSync(f.legacyFolder, { recursive: true });
+  const original = "# Yoroshu knowledge\r\n\r\n" +
+    "- **Tentative** [build-cache] The build may require a fresh cache. | One cold build passed. | Local builds.\r\n";
+  writeFileSync(f.legacyFile, original, { mode: 0o400 });
+  chmodSync(f.legacyFolder, 0o500);
+  try {
+    const { revision, legacy } = f.status().outcome;
+    assert.equal(revision, "missing");
+    assert.match(legacy.revision, /^[a-f0-9]{64}$/);
+    assert.equal(existsSync(f.folder), false);
+    assert.deepEqual(f.migrate(["build-cache"]).outcome,
+      { state: "migrated", imported: 1, duplicates: 0, conflicts: 0, rejected: 0 });
+    const migrated = readFileSync(f.file, "utf8");
+    assert.equal(migrated, original.replaceAll("\r\n", "\n"));
+    assert.equal(f.append(confirmed).outcome.state, "saved");
+    assert.deepEqual(f.migrate(["build-cache"]).outcome,
+      { state: "unchanged", imported: 0, duplicates: 1, conflicts: 0, rejected: 0 });
+    assert.equal(readFileSync(f.file, "utf8").split("[build-cache]").length, 2);
+    assert.equal(readFileSync(f.legacyFile, "utf8"), original);
+  } finally {
+    chmodSync(f.legacyFolder, 0o700);
+  }
+});
+
+test("新旧の競合、未確認の項目、機密情報を除き、既存の知見を保持する", (t) => {
+  const f = fixture(t);
+  assert.equal(f.append(confirmed).outcome.state, "saved");
+  const current = readFileSync(f.file, "utf8");
+  mkdirSync(f.legacyFolder, { recursive: true });
+  writeFileSync(f.legacyFile, "# Yoroshu knowledge\n\n" +
+    "- **Tentative** [test-command] Use a different test command. | Old notes. | Local tests.\n" +
+    "- **Confirmed** [duplicate] Run NODE --test. | Old notes. | Local tests.\n" +
+    "- **Confirmed** [contact] Old contact information. | name@example.test | Local tests.\n" +
+    "- **Tentative** [unreviewed] Unreviewed entry. | Old notes. | Local tests.\n" +
+    "- **Tentative** [build-cache] The build may require a fresh cache. | One cold build passed. | Local builds.\n");
+  const result = f.migrate(["test-command", "duplicate", "contact", "build-cache"]);
+  assert.deepEqual(result.outcome, { state: "migrated", imported: 1, duplicates: 1, conflicts: 1, rejected: 1 });
+  assert.doesNotMatch(JSON.stringify(result), /name@example\.test/);
+  assert.equal(readFileSync(f.file, "utf8"), current +
+    "- **Tentative** [build-cache] The build may require a fresh cache. | One cold build passed. | Local builds.\n");
+});
+
+test("確認後の旧ファイルの変更を拒み、壊れた旧ファイルがあっても新規保存できる", (t) => {
+  const f = fixture(t);
+  mkdirSync(f.legacyFolder, { recursive: true });
+  const old = "# Yoroshu knowledge\n\n- **Confirmed** [test-command] Run node --test. | Verified. | Node 24.\n";
+  writeFileSync(f.legacyFile, old);
+  const before = f.status().outcome;
+  writeFileSync(f.legacyFile, old.replace("Verified.", "Edited."));
+  assert.deepEqual(f.migrate(["test-command"], before).outcome, {
+    state: "skipped", path: ".agents/yoroshu/knowledge.md", reason: "legacy knowledge changed since review",
+  });
+  assert.equal(existsSync(f.folder), false);
+  writeFileSync(f.legacyFile, "invalid\n");
+  assert.deepEqual(f.status().outcome.legacy, {
+    state: "skipped", path: ".agents/yoroshu/knowledge.md", reason: "invalid knowledge format",
+  });
+  assert.equal(f.append(confirmed).outcome.state, "saved");
+  assert.equal(readFileSync(f.legacyFile, "utf8"), "invalid\n");
+});
+
+test("移行は旧保存先のリンクをたどらず、並行して更新された新ファイルを保持する", (t) => {
+  const f = fixture(t);
+  const old = "# Yoroshu knowledge\n\n- **Confirmed** [test-command] Run node --test. | Verified. | Node 24.\n";
+  const outside = join(f.dir, "outside");
+  mkdirSync(outside);
+  writeFileSync(join(outside, "knowledge.md"), old);
+  mkdirSync(f.agents);
+  symlinkSync(outside, f.legacyFolder, "dir");
+  assert.deepEqual(f.status().outcome.legacy, {
+    state: "skipped", path: ".agents/yoroshu/knowledge.md", reason: "unsafe knowledge directory",
+  });
+  rmSync(f.legacyFolder);
+  mkdirSync(f.legacyFolder);
+  writeFileSync(f.legacyFile, old);
+  const before = f.status().outcome;
+  assert.equal(f.append(tentative).outcome.state, "saved");
+  const current = readFileSync(f.file, "utf8");
+  assert.deepEqual(f.migrate(["test-command"], before).outcome, {
+    state: "skipped", path: ".yoroshu/knowledge.md", reason: "knowledge changed since review",
+  });
+  assert.equal(readFileSync(f.file, "utf8"), current);
+  assert.equal(readFileSync(f.legacyFile, "utf8"), old);
+  assert.equal(readFileSync(join(outside, "knowledge.md"), "utf8"), old);
+});
+
+test("新保存先が読み取り専用なら保存を保留し、相対パスと理由を返す", {
+  skip: process.platform === "win32" || process.getuid?.() === 0,
+}, (t) => {
+  const f = fixture(t);
+  assert.equal(f.append(confirmed).outcome.state, "saved");
+  const original = readFileSync(f.file, "utf8");
+  chmodSync(f.folder, 0o500);
+  try {
+    assert.deepEqual(f.append(tentative), {
+      code: 1, outcome: { state: "skipped", path: ".yoroshu/knowledge.md", reason: "EACCES" },
+    });
+    assert.equal(readFileSync(f.file, "utf8"), original);
+  } finally {
+    chmodSync(f.folder, 0o700);
+  }
 });
 
 test("重複を防ぎ、人間が訂正した記録を改変しない", (t) => {
@@ -102,18 +214,18 @@ test("認証情報と個人情報の代表例を保存せず、出力に値を�
     assert.equal(result.outcome.reason, "candidate contains sensitive information");
     assert.equal(JSON.stringify(result).includes(basis), false);
   }
-  assert.equal(existsSync(f.agents), false);
+  assert.equal(existsSync(f.folder), false);
 });
 
 test("ディレクトリのシンボリックリンクとファイルのハードリンクを拒否する", (t) => {
   const f = fixture(t);
   const outside = join(f.dir, "outside");
   mkdirSync(outside);
-  symlinkSync(outside, f.agents, "dir");
+  symlinkSync(outside, f.folder, "dir");
   assert.equal(f.status().code, 1);
   assert.equal(f.append(confirmed, "missing").code, 1);
-  assert.equal(existsSync(join(outside, "yoroshu")), false);
-  rmSync(f.agents);
+  assert.equal(existsSync(join(outside, "knowledge.md")), false);
+  rmSync(f.folder);
   mkdirSync(f.folder, { recursive: true });
   const source = join(outside, "knowledge.md");
   const contents = "# Yoroshu knowledge\n";
