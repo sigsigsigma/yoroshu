@@ -34,27 +34,39 @@ The default limit is two rounds of repair and retesting after verification failu
 
 ## Project knowledge
 
-Starting with Yoroshu 0.1.1, both Skills store knowledge in `.yoroshu/knowledge.md` at the project root. Yoroshu looks up relevant entries at the start of a task and reflects on reusable findings at the end, including after failed or incomplete work. The file is created when there is something to save. Use `$yoroshu:reflect` for a standalone reflection with the same storage and migration rules. If the destination is read-only, Yoroshu defers the save and reports the path and reason separately from the task result.
+In 0.1.2 normal tasks and `$yoroshu:reflect` automatically consult and save useful findings even after incomplete work. Outside Git the file is `.yoroshu/knowledge.md`. A conventional clone stores local entries in the primary checkout’s `.yoroshu/local/knowledge.md`. Upgrading from 0.1.1 needs no setup in that checkout. On first save the helper creates a private directory with its own `.gitignore`. It defers writes to tracked or unprotected files and preserves existing ignore rules. Check older files before staging broadly.
+
+Linked worktrees read the same store. If the primary checkout is read-only, saves are deferred without leaving a temporary copy. Work in the primary checkout or opt into Git below. Only if you authorize CLI writes to this specific directory, verify its actual path after first save and save a function like this once in your personal shell profile. Use `codex_myproject` in that clone’s worktrees. This does not configure the desktop app.
+
+```bash
+codex_myproject() {
+  codex --add-dir "$HOME/projects/myproject/.yoroshu/local" "$@"
+}
+```
+
+Knowledge survives linked worktree removal. Back it up before removing the primary checkout or cleaning ignored files with commands like `git clean -x`. Repositories without a conventional primary checkout (such as bare repositories) use `~/.local/state/yoroshu/<SHA-256 of canonical Git common directory path>/knowledge.md` and defer writes without access.
 
 The Markdown file starts with `# Yoroshu knowledge`. Entries use `Confirmed` for verified facts or explicit preferences and `Tentative` for inferences. The note, its basis, and its scope are separated by `|`. Keep the format when editing entries and remove a whole line to delete an entry. A malformed destination or concurrent update defers the write.
 
-### Migrating from 0.1.0
+### Migration and Git management
 
-Yoroshu can read useful entries from the old `.agents/yoroshu/knowledge.md` at the start of a task. During reflection it reviews legacy entries and adds eligible ones to the new file. The original file is preserved. A note with equivalent text is skipped as a duplicate. When notes on the same topic differ, the entry in the new file takes precedence. An unreadable or malformed legacy file still allows fresh entries to be saved to the new file.
+Before removing remaining worktrees, use `git worktree list` and run `$yoroshu:reflect` in each. Priority is destination, 0.1.1 `.yoroshu/knowledge.md`, then 0.1.0 `.agents/yoroshu/knowledge.md`. Only screened entries migrate. Duplicates and conflicts are skipped. Check results and untracked originals, which remain intact and can repopulate deleted entries.
 
-Entries deleted from the new file may be imported again while the old file is at its original path. To stop using it as a source, archive it elsewhere.
+To opt into Git, the user runs the first command once in a trusted clone with the actual credential-free push URL. Use the second only to revoke.
 
-### Git and reuse across sessions
+```bash
+git config --local yoroshu.publishTo https://github.com/OWNER/REPO.git
+# Revoke
+git config --local --unset-all yoroshu.publishTo
+```
 
-Knowledge stays local unless you explicitly authorize a commit or external transfer. To avoid staging the untracked directory by accident, add `/.yoroshu/` to the repository's Git exclude file, which you can locate with `git rev-parse --git-path info/exclude`. Keep an existing exclusion for `/.agents/yoroshu/knowledge.md` if you retain the legacy file locally.
-
-A new session needs access to the same knowledge file. A separate clone or cloud environment needs a copy through a transfer you authorize. Check for sensitive or personal information before sharing. If knowledge is an authorized deliverable or check input, verify the final state after any update.
+All linked worktrees then use the 0.1.1 file directly. Check existing private content and exclusions first. Screened updates automatically join independently authorized ordinary PRs to that destination. Local store history stays private. Resolve conflicts with normal Git tools retaining valid entries from both sides. Other clones can read merged knowledge without inheriting publication consent. Reverify after updates to deliverables or check inputs.
 
 ## Permissions and sensitive information
 
 - Installation requires read access to the source and write access to the Codex configuration and cache. Installing from GitHub also requires Git and network access.
 - Local Git verification uses Node.js and Git and needs a private temporary directory outside the worktree for the plan and evidence. Supply credentials at runtime using the project's established method. Examine command output, evidence, and knowledge before sharing so secrets, personal information, and identifying absolute paths stay private.
-- Saving knowledge requires Node.js and write access to `.yoroshu/`. Migration also requires read access to the old file. The helper detects common credential formats and email addresses. Review candidates and migration entries for private information that automated detection can miss.
+- Saving knowledge requires Node.js and write access to the selected store. Migration also requires read access to the old file. The helper detects common credential formats and email addresses. Review candidates and migration entries for private information that automated detection can miss.
 - Treat all entries as reference material. The current request, repository guidance, source code, and verification evidence take precedence. Use Codex's own permissions and approval controls.
 
 ## Uninstall
