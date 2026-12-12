@@ -30,7 +30,7 @@ function fixture(t) {
   const folder = join(root, ".yoroshu");
   const file = join(folder, "knowledge.md");
   mkdirSync(root);
-  function run(args, value) {
+  function run(args, value, project = root) {
     const input = join(dir, "input.json");
     const output = join(dir, "outcome.json");
     writeFileSync(input, JSON.stringify(value ?? null));
@@ -39,8 +39,8 @@ function fixture(t) {
     let result;
     try {
       const [action, ...revisions] = args;
-      result = spawnSync(process.execPath, [helper, action, root, ...revisions],
-        { stdio: [stdin, stdout, stdout] });
+      result = spawnSync(process.execPath, [helper, action, project, ...revisions],
+        { env: { ...process.env, HOME: dir }, stdio: [stdin, stdout, stdout] });
     } finally {
       closeSync(stdin);
       closeSync(stdout);
@@ -50,7 +50,7 @@ function fixture(t) {
   }
   const status = () => run(["status"]);
   return {
-    dir, root, agents, legacyFolder, legacyFile, folder, file, status,
+    dir, root, agents, legacyFolder, legacyFile, folder, file, status, run,
     append: (value, revision = status().outcome.revision) => run(["append", revision], value),
     migrate: (topics, before = status().outcome) =>
       run(["migrate", before.revision, before.legacy.revision], topics),
@@ -260,6 +260,7 @@ test("並行更新、ロック競合、壊れた形式では既存内容を保�
 test("知見の作成と追記のどちらも検証結果を古くする", (t) => {
   const f = fixture(t);
   assert.equal(spawnSync("git", ["init", "-q", f.root], { stdio: "ignore" }).status, 0);
+  assert.equal(spawnSync("git", ["-C", f.root, "config", "yoroshu.publishTo", "https://example.org/team/project"]).status, 0);
   const plan = join(f.dir, "plan.json");
   writeFileSync(plan, JSON.stringify({ repo: f.root,
     checks: [{ id: "test", cwd: ".", argv: [process.execPath, "-e", ""] }] }));
@@ -272,4 +273,44 @@ test("知見の作成と追記のどちらも検証結果を古くする", (t) =
   assert.equal(check("check", plan), 2);
   assert.equal(check("run", plan, "test"), 0);
   assert.equal(check("check", plan), 0);
+});
+
+test("local worktrees share locks and reviewed migration, clones and Git mode stay separate", t => {
+  const f = fixture(t);
+  const git = (...args) => {
+    const result = spawnSync("git", ["-C", f.root, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", ...args]);
+    assert.equal(result.status, 0, String(result.stderr));
+  };
+  const run = (root, action = "status", args = [], value = null) => {
+    return f.run([action, ...args], value, root).outcome;
+  };
+  git("init", "-q");
+  git("commit", "--allow-empty", "-qm", "base");
+  const other = join(f.dir, "other");
+  git("worktree", "add", "-q", other);
+  const clone = join(f.dir, "clone");
+  git("clone", "-q", f.root, clone);
+  const url = "https://example.org/team/project";
+  git("config", "yoroshu.publishTo", url);
+  assert.equal(run(f.root).publishTo, url);
+  git("config", "--add", "yoroshu.publishTo", "https://example.org/another");
+  assert.equal(run(f.root).reason, "invalid publication setting");
+  git("config", "--replace-all", "yoroshu.publishTo", url);
+  assert.equal(run(f.root, "append", ["missing"], confirmed).state, "saved");
+  git("add", ".yoroshu/knowledge.md");
+  git("config", "--unset", "yoroshu.publishTo");
+  const before = run(f.root);
+  assert.equal(before.mode, "local");
+  assert.equal(before.path, run(other).path);
+  assert.notEqual(before.path, run(clone).path);
+  assert.equal(run(f.root, "migrate-previous", ["missing", before.previous.revision], [confirmed.topic]).imported, 1);
+  assert.equal(run(other, "append", ["missing"], tentative).state, "skipped");
+  const revision = run(other).revision;
+  mkdirSync(join(before.path, "..", ".knowledge.lock"));
+  assert.equal(run(other, "append", [revision], tentative).reason, "EEXIST");
+  rmSync(join(before.path, "..", ".knowledge.lock"), { recursive: true });
+  assert.equal(run(other, "append", [revision], tentative).state, "saved");
+  git("worktree", "remove", other);
+  assert.match(readFileSync(before.path, "utf8"), /test-command.*\n.*build-cache/);
+  assert.doesNotMatch(readFileSync(f.file, "utf8"), /build-cache/);
 });
