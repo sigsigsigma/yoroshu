@@ -34,16 +34,17 @@ The default limit is two rounds of repair and retesting after verification failu
 
 ## Project knowledge
 
-In 0.1.2 normal tasks and `$yoroshu:reflect` automatically consult and save useful findings even after incomplete work. Outside Git the file is `.yoroshu/knowledge.md`. Git defaults to `~/.local/state/yoroshu/<SHA-256 of canonical Git common directory path>/knowledge.md`. It survives worktree removal. Clones at different paths are separate. Moving the repository changes the key. Archive old data before reusing its path.
+In 0.1.2 normal tasks and `$yoroshu:reflect` automatically consult and save useful findings even after incomplete work. Outside Git the file is `.yoroshu/knowledge.md`. A conventional clone stores local entries in the primary checkout’s `.yoroshu/local/knowledge.md`. Upgrading from 0.1.1 needs no setup in that checkout. On first save the helper creates a private directory with its own `.gitignore`. It defers writes to tracked or unprotected files and preserves existing ignore rules. Check older files before staging broadly.
 
-Standard workspace-write blocked the original checkout, common Git directory and home store in our trial. Save this launch command in a personal launcher to grant write access only to this clone’s directory. Set `helper` to the absolute installed `skills/yoroshu/scripts/knowledge.mjs` path. Without access the Skills can still read and report deferred writes with the reason.
+Linked worktrees read the same store. If the primary checkout is read-only, saves are deferred without leaving a temporary copy. Work in the primary checkout or opt into Git below. Only if you authorize CLI writes to this specific directory, verify its actual path after first save and save a function like this once in your personal shell profile. Use `codex_myproject` in that clone’s worktrees. This does not configure the desktop app.
 
 ```bash
-# Run from the worktree root. Set helper to the installed scripts/knowledge.mjs.
-dir=$(node "$helper" status "$PWD" | node -pe 'require("node:path").dirname(JSON.parse(require("node:fs").readFileSync(0)).path)') &&
-  mkdir -m 700 -p "$dir" &&
-  codex --add-dir "$dir"
+codex_myproject() {
+  codex --add-dir "$HOME/projects/myproject/.yoroshu/local" "$@"
+}
 ```
+
+Knowledge survives linked worktree removal. Back it up before removing the primary checkout or cleaning ignored files with commands like `git clean -x`. Repositories without a conventional primary checkout (such as bare repositories) use `~/.local/state/yoroshu/<SHA-256 of canonical Git common directory path>/knowledge.md` and defer writes without access.
 
 The Markdown file starts with `# Yoroshu knowledge`. Entries use `Confirmed` for verified facts or explicit preferences and `Tentative` for inferences. The note, its basis, and its scope are separated by `|`. Keep the format when editing entries and remove a whole line to delete an entry. A malformed destination or concurrent update defers the write.
 

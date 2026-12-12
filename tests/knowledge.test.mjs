@@ -314,3 +314,31 @@ test("local worktrees share locks and reviewed migration, clones and Git mode st
   assert.match(readFileSync(before.path, "utf8"), /test-command.*\n.*build-cache/);
   assert.doesNotMatch(readFileSync(f.file, "utf8"), /build-cache/);
 });
+
+test("standard checkout upgrades without setup and protects private entries from git add", t => {
+  const f = fixture(t);
+  assert.equal(f.append(confirmed).outcome.state, "saved");
+  const git = (...args) => spawnSync("git", ["-C", f.root, ...args], { stdio: "ignore" }).status;
+  assert.equal(git("init", "-q"), 0);
+  const { path, previous } = f.status().outcome;
+  assert.equal(path, join(f.folder, "local", "knowledge.md"));
+  assert.equal(f.run(["migrate-previous", "missing", previous.revision], [confirmed.topic]).outcome.imported, 1);
+  assert.equal(f.append(tentative).outcome.state, "saved");
+  assert.match(readFileSync(path, "utf8"), /test-command.*\n.*build-cache/);
+  assert.doesNotMatch(readFileSync(f.file, "utf8"), /build-cache/);
+  assert.equal(git("add", "-A"), 0);
+  assert.equal(git("ls-files", "--error-unmatch", ".yoroshu/local"), 1);
+  assert.equal(git("add", "-f", ".yoroshu/local/knowledge.md"), 0);
+  assert.match(f.append(confirmed).outcome.reason, /untracked and ignored/);
+});
+
+test("local store does not replace existing ignore rules", t => {
+  const f = fixture(t);
+  assert.equal(spawnSync("git", ["init", "-q", f.root], { stdio: "ignore" }).status, 0);
+  const dir = join(f.folder, "local");
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, ".gitignore"), "!knowledge.md\n");
+  assert.match(f.append(confirmed).outcome.reason, /untracked and ignored/);
+  assert.equal(readFileSync(join(dir, ".gitignore"), "utf8"), "!knowledge.md\n");
+  assert.equal(existsSync(join(dir, "knowledge.md")), false);
+});

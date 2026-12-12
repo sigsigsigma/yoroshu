@@ -57,16 +57,17 @@ Skill は明示選択した課題に適用されます。修復と再検証の�
 
 ## プロジェクトの知見
 
-0.1.2 では通常作業と `$yoroshu:reflect` が同じ知見を参照し、未完了時も有用な項目を自動で保存します。Git 外では `.yoroshu/knowledge.md` を使います。Git では既定で `~/.local/state/yoroshu/<共通 Git ディレクトリの実パスの SHA-256>/knowledge.md` を使います。worktree 削除後も残り、別パスの clone とは分離されます。移設すると参照先が変わります。同じ場所を別の案件に使う前に旧データを退避してください。
+0.1.2 では通常作業と `$yoroshu:reflect` が同じ知見を参照し、未完了時も有用な項目を自動で保存します。Git 外では `.yoroshu/knowledge.md` を使います。通常の clone では、元の checkout の `.yoroshu/local/knowledge.md` に保存します。元の checkout であれば 0.1.1 からの更新後も追加設定は不要です。初回保存時に専用ディレクトリ内の `.gitignore` でローカル知見を除外します。追跡済みの場合や既存の除外規則で保護できない場合は保存を保留します。旧ファイルは引き続き手動の一括ステージに注意してください。
 
-標準 workspace-write では元の checkout、共通 Git ディレクトリ、ホーム配下の保存先に書けません。利用者が次の起動例を専用ランチャーに登録し、当該 clone の保存先だけを書き込み対象に追加してください。`helper` は導入したプラグインの `skills/yoroshu/scripts/knowledge.mjs` の絶対パスです。追加しない場合は読み取りのみ可能で、保存を保留して理由を報告します。
+リンクした worktree は同じ知見を参照できます。元の checkout が読み取り専用の場合、新規保存は保留され、一時 worktree に代替ファイルは残しません。保存には元の checkout で作業するか、下記の Git 管理を選択できます。CLI で専用ディレクトリへの書き込みを許可する場合だけ、初回保存後に実パスを確認し、次のような関数を個人のシェル設定に一度登録できます。以後、その clone の worktree で `codex_myproject` を使います。デスクトップアプリには適用されません。
 
 ```bash
-# Run from the worktree root. Set helper to the installed scripts/knowledge.mjs.
-dir=$(node "$helper" status "$PWD" | node -pe 'require("node:path").dirname(JSON.parse(require("node:fs").readFileSync(0)).path)') &&
-  mkdir -m 700 -p "$dir" &&
-  codex --add-dir "$dir"
+codex_myproject() {
+  codex --add-dir "$HOME/projects/myproject/.yoroshu/local" "$@"
+}
 ```
+
+リンク先の削除後も知見は残ります。元の checkout の削除や `git clean -x` などで無視ファイルを消す前に退避してください。通常の checkout がない bare リポジトリなどでは `~/.local/state/yoroshu/<共通 Git ディレクトリの実パスの SHA-256>/knowledge.md` を使い、書き込めなければ保留します。
 
 Markdown を開くと、確認済みの事実や明示された希望が `Confirmed`、仮説が `Tentative` として表示されます。内容、根拠、適用条件は `|` で区切ります。訂正するときは見出しと各項目の形式を保って編集し、不要な項目は行ごと削除してください。ファイルの見出しは `# Yoroshu knowledge` です。保存先の形式が壊れている場合や、同時に別の処理が保存している場合は、追記を保留します。
 

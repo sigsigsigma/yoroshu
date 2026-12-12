@@ -5,7 +5,7 @@ import {
   closeSync, constants, fstatSync, ftruncateSync, linkSync, lstatSync, mkdirSync,
   openSync, readFileSync, realpathSync, rmdirSync, unlinkSync, writeFileSync, writeSync,
 } from "node:fs";
-import { isAbsolute, join } from "node:path";
+import { basename, dirname, isAbsolute, join } from "node:path";
 
 const header = "# Yoroshu knowledge\n";
 const entry = /^- \*\*(Confirmed|Tentative)\*\* \[([a-z0-9][a-z0-9-]{0,79})\] ([^\n]+) \| ([^\n]+) \| ([^\n]+)$/u;
@@ -39,6 +39,13 @@ function storage(root) {
       throw new Error("invalid publication setting");
     }
     return { base: root, dirs: previousDirs, mode: "git", publishTo };
+  }
+  // Only a conventional checkout has a stable working directory above .git.
+  // Never create a local file in a disposable linked worktree.
+  const base = dirname(common);
+  if (basename(common) === ".git" && git("-C", base, "rev-parse", "--is-bare-repository") === "false" &&
+      realpathSync(git("-C", base, "rev-parse", "--show-toplevel")) === base) {
+    return { base, dirs: [".yoroshu", "local"], mode: "local", inCheckout: true };
   }
   const key = createHash("sha256").update(common).digest("hex");
   return { base: homedir(), dirs: [".local", "state", "yoroshu", key], mode: "local" };
@@ -143,6 +150,23 @@ function overlap(entries, topic, note) {
   if (entries.some((match) => match[2] === topic)) return "conflict";
 }
 
+function protectLocalStore(dir) {
+  const ignore = join(dir, ".gitignore");
+  const tracked = spawnSync("git", ["ls-files", "--", ".yoroshu/local/.gitignore", ".yoroshu/local/knowledge.md"],
+    { cwd: target.base, stdio: ["ignore", "pipe", "ignore"] });
+  if (tracked.status !== 0 || tracked.stdout.length) {
+    throw new Error("local knowledge path must be untracked and ignored");
+  }
+  if (!lstat(ignore)) writeFileSync(ignore, "*\n", { flag: "wx", mode: 0o600 });
+  // A pre-existing ignore file may have different rules. Never replace it
+  // or append to a path already tracked by the primary checkout.
+  if (!lstat(ignore)?.isFile() ||
+      spawnSync("git", ["check-ignore", "-q", "--", ".yoroshu/local/knowledge.md"],
+        { cwd: target.base, stdio: "ignore" }).status !== 0) {
+    throw new Error("local knowledge path must be untracked and ignored");
+  }
+}
+
 function update(root, expected, select) {
   const dir = destination(true);
   const path = join(dir, "knowledge.md");
@@ -150,6 +174,7 @@ function update(root, expected, select) {
   mkdirSync(lock, { mode: 0o700 });
   try {
     destination();
+    if (target.inCheckout) protectLocalStore(dir);
     const before = snapshot(path);
     if (expected !== before.revision) throw new Error("knowledge changed since review");
     const { lines, outcome } = select(before.entries);
